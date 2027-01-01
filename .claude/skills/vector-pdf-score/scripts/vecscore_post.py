@@ -96,6 +96,44 @@ def add_barline(xml, num, loc, inner, part=None):
     return ''.join(ps)
 
 
+def apply_layout(sts, layout, nparts):
+    """Give each printed staff its part number (0-based) from layout {(page, system): [part, ...]} and add a staff of
+    whole-bar rests for every part a system hides."""
+    groups = {}
+    for s in sts: groups.setdefault((s['page'], s['sys']), []).append(s)
+    if set(groups) != set(layout):
+        raise SystemExit(f'--layout: missing systems {sorted(set(groups) - set(layout))}, unknown {sorted(set(layout) - set(groups))}')
+    out = []
+    for key, group in sorted(groups.items()):
+        group.sort(key=lambda s: s['part'])
+        parts = layout[key]
+        if len(parts) != len(group) or len(set(parts)) != len(parts) or not all(0 <= p < nparts for p in parts):
+            raise SystemExit(f'--layout: system {key[0]}:{key[1]} prints {len(group)} staves, listed {[p + 1 for p in parts]}')
+        if len({len(s['bars']) for s in group}) != 1:
+            raise SystemExit(f'--layout: system {key[0]}:{key[1]} staves differ in bar count: {[len(s["bars"]) for s in group]}')
+        for s, p in zip(group, parts): s['part'] = p
+        ref = min(group, key=lambda s: len(s['edges']))
+        out += group
+        for p in sorted(set(range(nparts)) - set(parts)):
+            out.append(dict(page=key[0], sys=key[1], part=p, clef='G', edges=list(ref['edges']), marks={},
+                            bars=[[dict(x=0, p=[], dur=16, rest=True, y=0, dot=0)] for _ in ref['bars']],
+                            staff=dict(top=-1000, bottom=-980, sp=5, x0=0, x1=0), curves=[], words=[], fermatas=[]))
+    return sorted(out, key=lambda s: (s['page'], s['sys'], s['part']))
+
+
+def repeat_barlines(bars):
+    """bars: (key, measure number, staff marks, bars in the system, system starts with a repeat) for every staff and bar.
+    marks[i] is the barline ending bar i. Returns sorted (measure, 'repeat-start' | 'repeat-end')."""
+    last = max((b[1] for b in bars), default=0)
+    out = set()
+    for (page, system, i), num, marks, n, starts in bars:
+        mark = marks.get(i)
+        if mark in ('repeat-end', 'repeat-both'): out.add((num, 'repeat-end'))
+        if mark in ('repeat-start', 'repeat-both') and num < last: out.add((num + 1, 'repeat-start'))
+        if starts and i == 0: out.add((num, 'repeat-start'))
+    return sorted(out)
+
+
 def final_barline(xml):
     n = re.findall(r'<measure number="(\d+)"', xml)[-1]
     return add_barline(xml, n, 'right', '<bar-style>light-heavy</bar-style>')

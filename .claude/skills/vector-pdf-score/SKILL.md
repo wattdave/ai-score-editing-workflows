@@ -91,6 +91,11 @@ uv run --with pymupdf python -I "${CLAUDE_SKILL_DIR}/scripts/vecscore_musicxml.p
   --title "Title" --composer "arr. Name" [--override bars.json] [--copy-lyrics 1:2]
 ```
 
+- **Hidden empty staves** (the number of staves changes between systems): `--layout layout.json`, an object
+  `{"PAGE:SYSTEM": [part, ...]}` listing, top to bottom, which part (from 1) each printed staff is; every system
+  must be listed (page and system count from 0; `vecscore.py --staves auto --clefs auto` prints them). Hidden
+  parts get whole-bar rests. Give every part in `--parts` and `--clefs` (`C3` alto, `C4` tenor clef; `G8` as usual).
+- Repeat barlines are written from the page (`--repeats off` to leave them out); endings still need `--patch`.
 - `--key` is the number of sharps (negative for flats); notes in the key signature get their
   accidental from it.
 - `--override` is a JSON list for bars the reader cannot sum, for example two voices:
@@ -144,6 +149,9 @@ in a pair on the middle line beside a barline).
 
 **Read correctly now**
 - Several staves per system, and a bracket or brace line (a barline only one staff has is merged away).
+- Barlines drawn as one line through a group of staves.
+- Notes on ledger lines close to the next staff: they follow their ledger lines.
+- Double-dotted notes and rests; C clefs.
 - A repeat-start barline after the clef (no empty bar); a pickup bar.
 - Seconds: two noteheads a second apart with the same duration become one chord.
 - Whole notes; flat beams drawn as thin rectangles (Apple Tree Wassail).
@@ -152,8 +160,8 @@ in a pair on the middle line beside a barline).
   printed at the right end of a system applies to the next bar.
 
 **Read, but finish by hand in the MusicXML**
-- Repeats, endings and double barlines: the dump marks them, the writer does not emit them. Use
-  `<barline><repeat/>` and `<ending number="1" type="start|stop|discontinue">`.
+- Endings and double barlines: the dump marks double barlines, the writer emits only repeats. Use
+  `--patch` (`volta`, `barline`).
 - Cut time (`<time symbol="cut">`), accents (`<articulations><accent/>`).
 - Triplets: scale `<divisions>` by 3, give the three notes `<time-modification>` 3:2 and a
   `<tuplet>` start and stop (Sussex Mummers Carol).
@@ -172,9 +180,7 @@ in a pair on the middle line beside a barline).
 - Tuplets in the reader, grace notes, 16th rests and shorter, key changes, voltas as objects,
   dynamics, hairpins, tempo and expression text, slurs (use `--patch`), cross-staff notes, the bar count of a
   multi-bar rest beyond the number printed above it.
-- Systems with different numbers of staves: `vecscore_musicxml.py` assumes every system has the
-  same staves. Read a mixed page with `vecscore.py --staves auto` and assemble the MusicXML from
-  per-section runs.
+- Systems with different numbers of staves need `--layout` (above); the parts are not guessed.
 - PDFs from Dorico or MuseScore (different fonts): use `omr-halbestunde`.
 
 **Seen in the Nelson Carol Book run (check your piece; use `--override` with explicit voices)**
