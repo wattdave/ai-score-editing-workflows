@@ -7,6 +7,8 @@ from lyr import page_lyrics
 FICTA_UNREAD = []   # small accidental glyphs (any name) that became no ficta: (page, staff, x, y, glyph name)
 DROPPED = []   # lyric words that found no note (page, staff, text, x, y, distance): check these after a run
 
+# printed sign -> the sign whose bar length the music really has, e.g. {(2, 2): (4, 2), (3, 2): (3, 1)} (--time-map)
+TIME_MAP = {}
 DIGITS = {n: i for i, n in enumerate("zero one two three four five six seven eight nine".split())}
 
 # written pitch of the bottom staff line, as diatonic steps from C0 (E4 = 30), by clef glyph and its y
@@ -137,6 +139,13 @@ def time_changes(D, res, systems, starts):
                 sig = (DIGITS[dg[0]["name"]], DIGITS[dg[-1]["name"]], None) if len(dg) >= 2 else None
             if not sig:
                 continue
+            if (sig[0], sig[1]) in TIME_MAP:
+                sig = (*TIME_MAP[(sig[0], sig[1])], None)
+            if c[0]["y"] < pgo.staves[st]["top"] - 0.5 * pgo.staves[st]["sp"]:
+                # printed above the staff (a bar-start sign engraved over the first note): it starts the bar
+                bb = [b for b in s["bars"] if b < x - 1]
+                if bb:
+                    x = bb[-1]
             nxt = [tt for e, tt in L if e["x"] > x]
             out.append((S + (nxt[0] if nxt else tot), *sig))
     ded = []
@@ -146,9 +155,12 @@ def time_changes(D, res, systems, starts):
     return ded
 
 
+SNAP_GRID = None   # --snap-grid N: snap system starts on N beats (use 2 when bars of 8 and 12 beats mix: a 4/2 to 6/2 change)
+
+
 def system_starts(res, beats_per_bar):
     # a time-signature change (4/2 then 2/2) makes the bar length vary: snap on the shortest usual bar
-    beats_per_bar = min([beats_per_bar] + bar_modes(res))
+    beats_per_bar = SNAP_GRID or min([beats_per_bar] + bar_modes(res))
     systems = [(pg, s) for pg in res for s in pg["systems"]]
     starts = []
     grid = 0.0

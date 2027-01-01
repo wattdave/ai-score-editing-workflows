@@ -69,7 +69,7 @@ def build(pdf,out,title,composer,names=None,nvoices=4,pages=None,clefs=None,fift
             t=[tt for e,tt in L if e["x"]>first[0]]
             if t and t[0]%bar_beats>1e-6: pickup_beats=t[0]%bar_beats
     shift=int(round((bar_beats-pickup_beats)%bar_beats*DIV))
-    sigs=time_changes(D,res,*([x for x in system_starts(res,bar_beats)])) if not time else []
+    sigs=time_changes(D,res,*([x for x in system_starts(res,bar_beats)])) if (not time or TIME_MAP) else []
     sigs=[(int(round(t*DIV))+shift,b,d,sym) for t,b,d,sym in sigs]
     for v in voices:
         for e in v: e["onset"]+=shift/DIV
@@ -215,6 +215,19 @@ def build(pdf,out,title,composer,names=None,nvoices=4,pages=None,clefs=None,fift
     for pn,st,x,y,name in FICTA_UNREAD:
         print(f"  CHECK page {pn} staff {st} x {x} y {y} glyph {name}: ficta in the print, none in the output?")
 
+def build_retrying(staff_barlines, *args):
+    """build(), and when the parts do not fit together, once more with per-staff barlines."""
+    import extract as _ex
+    _ex.STAFF_BARLINES = staff_barlines
+    try:
+        build(*args)
+    except SystemExit as err:
+        if staff_barlines or not str(err).startswith("notes overlap"):
+            raise
+        print("retrying with barlines drawn one staff at a time (--staff-barlines)")
+        _ex.STAFF_BARLINES = True
+        build(*args)
+
 if __name__=="__main__":
     import argparse
     ap=argparse.ArgumentParser(description="Glyph-read a LilyPond PDF into MusicXML")
@@ -227,13 +240,20 @@ if __name__=="__main__":
     ap.add_argument("--fifths",type=int,help="key signature: negative flats, positive sharps; default read from the print")
     ap.add_argument("--time",help="e.g. 4/4, 2/2, 3/2; default read from the print")
     ap.add_argument("--final-breve",action="store_true",help="a longa ending its staff in a system sounds as a breve (Hawthorne editions engrave f\\longa*1/2)")
+    ap.add_argument("--time-map",help="printed sign=real bar length, e.g. 2/2=4/2,3/2=3/1: for an edition whose bars are longer than its signs say")
+    ap.add_argument("--snap-grid",type=float,help="snap system starts on this many beats (2 when bars of 8 and 12 beats mix)")
+    ap.add_argument("--staff-barlines",action="store_true",help="also read barlines drawn one staff at a time (tried by itself when the parts do not fit without)")
     ap.add_argument("--no-pickup",action="store_true",help="do not look for an anacrusis")
     ap.add_argument("--scrambled",action="store_true",help="lyric text layer is a cipher (re-saved PDF): decode with lyr.SH")
     a=ap.parse_args()
-    import lyr, extract as _ex; lyr.SCRAMBLED=a.scrambled; _ex.FINAL_BREVE=a.final_breve
+    import lyr, extract as _ex, build as _bd; lyr.SCRAMBLED=a.scrambled; _bd.SNAP_GRID=a.snap_grid; _ex.FINAL_BREVE=a.final_breve
+    if a.time_map:
+        for pair in a.time_map.split(","):
+            p_, q_ = pair.split("=")
+            _bd.TIME_MAP[tuple(int(x) for x in p_.split("/"))] = tuple(int(x) for x in q_.split("/"))
     tm=None
     if a.time:
         n,d=a.time.split("/"); tm=(int(n),int(d),"cut" if a.time=="2/2" else None)
-    build(a.pdf,a.out,a.title,a.composer,a.names.split(",") if a.names else None,a.voices,
+    build_retrying(a.staff_barlines,a.pdf,a.out,a.title,a.composer,a.names.split(",") if a.names else None,a.voices,
           [int(x)-1 for x in a.pages.split(",")] if a.pages else None,
           a.clefs.split(",") if a.clefs else None,a.fifths,tm,not a.no_pickup)

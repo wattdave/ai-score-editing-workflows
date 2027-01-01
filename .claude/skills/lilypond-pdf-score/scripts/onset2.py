@@ -21,6 +21,8 @@ def timeline(pg, s):
             continue
         lead = None
         for e, tt in L:
+            if e.get("full") or (e["t"] == "R" and e["dur"] >= 4):
+                continue
             for r in refs:
                 for e2, t2 in ons[r][0]:
                     if abs(e2["x"] - e["x"]) < 1.5:

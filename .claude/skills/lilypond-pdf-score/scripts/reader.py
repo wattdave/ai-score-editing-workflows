@@ -108,6 +108,10 @@ class Page:
                       if d["type"] == "s" and d["rect"].width < 0.5 and 2.4 < d["rect"].height < 3.3]
         self.hlines = [(d["rect"].x0, d["rect"].x1, (d["rect"].y0 + d["rect"].y1) / 2) for d in p.get_drawings()
                        if d["type"] == "s" and d["rect"].width > 10 and d["rect"].height < 0.3 and [it[0] for it in d["items"]] == ["l"]]
+        # barlines stroked one staff at a time (LilyPond 2.22 with a split system): zero-width staff-high lines
+        self.vbars = [((d["rect"].x0 + d["rect"].x1) / 2, d["rect"].y0, d["rect"].height) for d in p.get_drawings()
+                      if d["type"] == "s" and d["rect"].width < 0.5 and [it[0] for it in d["items"]] == ["l"]
+                      and abs(d["rect"].height - 4 * self.staves[0]["sp"]) < 0.5] if self.staves else []
         self.rects = []
         self.ledgers = []
         self.polys = []
