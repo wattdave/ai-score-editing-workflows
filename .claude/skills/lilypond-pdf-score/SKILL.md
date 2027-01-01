@@ -88,8 +88,15 @@ and 2.12.2) and font size (every metric scales with the notation size).
   Gibbons, Gabrieli on IMSLP) end sections with `f\\longa*1/2`: engraved as a longa, sounding a breve.
   A printed longa cannot tell you this, so it is a flag: with it, a longa that ends its staff in a
   system is a breve. Use it when check_midi shows every voice 8 beats late after a section end.
+- **Barlines drawn one staff at a time** (LilyPond 2.22 with a split system). `mxl.py` uses them only when the
+  parts do not fit together without them ("notes overlap"), and says so: they change how system starts and
+  whole-bar rests are timed. If bar numbers or time-signature changes are in the wrong place, try
+  `--staff-barlines`, and compare the note counts: on two Palestrina files it lost about 100 and 175 notes.
+- **Bars longer than their sign.** `--time-map 2/2=4/2,3/2=3/1` reads each printed sign as that bar length, and
+  `--snap-grid 2` snaps system starts on 2 beats where bars of 8 and 12 beats mix. A sign printed above the staff
+  starts its bar.
 - **Whole-bar rests.** A whole rest centred between two barlines is a rest for the whole bar, which can
-  be longer than a whole note (a bar of 6 or 8 beats); its length is the usual bar sum of the other
+  be longer than a whole note (a bar of 6 or 8 beats; breve rests too) and is alone in its bar on its staff; its length is the usual bar sum of the other
   staves.
 - **Unbarred or thinly barred editions.** If a system has no barlines to read, its start is the
   previous start plus the staff totals (no grid snapping), and time-signature changes still come
@@ -136,7 +143,8 @@ run() { uv run --with pymupdf --with fonttools --with mido python -I "$@"; }
 run $S/extract.py score.pdf 4 [pages]        # bar sums per staff per system: each should add up
 run $S/onset2.py  score.pdf 4 [pages]        # 0 misaligned columns
 run $S/mxl.py score.pdf out.musicxml --title "Title" --composer "Name" --names S,A,T,B \
-    [--pages 1] [--clefs G,G,G8,F] [--fifths -2] [--time 4/4] [--no-pickup] [--scrambled]
+    [--pages 1] [--clefs G,G,G8,F] [--fifths -2] [--time 4/4] [--no-pickup] [--scrambled] \
+    [--staff-barlines] [--time-map 2/2=4/2] [--snap-grid 2]
 run $S/check_midi.py out.musicxml score.mid     # exact pitches, accidentals, ties vs the MIDI
 #   a MIDI that plays repeats and voltas: for a MusicXML the checker plays them out as well and uses
 #   whichever of the plain and played-out reading fits the MIDI; for a PDF it accepts a longer MIDI when the

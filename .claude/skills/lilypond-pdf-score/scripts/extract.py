@@ -77,6 +77,11 @@ def first_system_names(D, nvoices):
     return names if all(names) else None
 
 
+# also take barlines stroked one staff at a time; build() turns this on only for a file that does not read without them,
+# because they change how system starts and whole-bar rests are timed
+STAFF_BARLINES = False
+
+
 def extract(D, nvoices=4, pages=None):
     out = []
     names = first_system_names(D, nvoices)
@@ -116,6 +121,13 @@ def extract(D, nvoices=4, pages=None):
                 clefx = [g["x"] for g in gs if g["name"] in ("clefs.G", "clefs.F", "clefs.C") and g["size"] >= pg.main * 0.85]
                 if clefx:
                     cut = min(clefx)
+                    # an incipit may carry a couple of modern-looking heads after its own clef: the clef in force is
+                    # the last one before the first time signature
+                    ts = [g["x"] for g in gs if (g["name"] or "").startswith("timesig.")]
+                    if ts:
+                        before = [x for x in clefx if x < min(ts)]
+                        if before:
+                            cut = max(before)
                     events[si] = [e for e in events[si] if not (e["t"] == "N" and e["x"] < cut - 1)]
             notes = [e for e in events[si] if e["t"] == "N"]
             rests = [e for e in events[si] if e["t"] == "R"]
@@ -200,17 +212,28 @@ def extract(D, nvoices=4, pages=None):
             ytop = pg.staves[sts[0]]["top"] - 15
             ybot = pg.staves[sts[-1]]["bot"] + 5
             bl = sorted({round(x, 1) for (x, y, h) in bar_rects if ytop <= y <= ybot})
+            if STAFF_BARLINES and len(bl) < 2:
+                # barlines stroked one staff at a time: a barline is an x that has one on most of the system's staves
+                cnt = defaultdict(set)
+                for (x, y, h) in pg.vbars:
+                    for si in sts:
+                        if abs(y - pg.staves[si]["top"]) < 1.0:
+                            cnt[round(x, 0)].add(si)
+                xs = sorted(k_ for k_, v in cnt.items() if len(v) >= max(2, len(sts) // 2))
+                bl = sorted({round(x, 1) for (x, y, h) in pg.vbars if round(x, 0) in xs and any(abs(y - pg.staves[si]["top"]) < 1.0 for si in sts)}) or bl
             # a whole rest centred between two barlines is a rest for the whole bar, which can be longer than a whole
             # note (a bar of a breve and a half); take the bar length from the other staves' bars
             if len(bl) >= 2:
                 full = []
                 for si in sts:
                     for e in events[si]:
-                        if e["t"] == "R" and e["name"] == "rests.0":
+                        if e["t"] == "R" and e["name"] in ("rests.0", "rests.M1"):
                             lo = [b for b in bl if b < e["x"]]
                             hi = [b for b in bl if b > e["x"] + 2 * k]
                             if lo and hi and abs(e["x"] + 2 * k - (lo[-1] + hi[0]) / 2) < 5 * k:
-                                full.append(e)
+                                # alone in its bar on this staff (a whole rest after a whole note can sit mid-bar too)
+                                if not any(o is not e and lo[-1] < o["x"] < hi[0] for o in events[si]):
+                                    full.append(e)
                 if full:
                     sums = {}
                     for si in sts:
