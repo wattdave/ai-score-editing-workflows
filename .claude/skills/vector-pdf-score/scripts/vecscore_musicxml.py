@@ -8,8 +8,8 @@ Ties come from curve drawings that start on a note and end on the next note of t
 Lyrics are matched to notes by position (greedy, nearest first). A bar whose events do not add up
 is reported as BAR SUM and must be given with --override (two voices on one staff are split, see --split-voices).
 Tenor staves written with a treble-8vb clef (G8) are written one octave lower: MusicXML pitch is sounding pitch.
-Accidentals (#, b, natural) are read and held for the rest of the bar. Not handled: tuplets, grace notes,
-repeats, dynamics and text."""
+Accidentals (#, b, natural) are read and held for the rest of the bar. Repeat barlines are written. A score that
+hides empty staves needs --layout. Not handled: tuplets, grace notes, endings, dynamics and text."""
 import argparse, html, json, re, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pymupdf
@@ -18,6 +18,7 @@ import vecscore_post as post
 
 ap = argparse.ArgumentParser()
 ap.add_argument('pdf'); ap.add_argument('out')
+ap.add_argument('--layout', help='JSON file for scores that hide empty staves: {"PAGE:SYSTEM": [part, ...]} gives, top to bottom, the part (from 1) of each staff printed in that system (page and system from 0); every system must be listed')
 ap.add_argument('--parts', default='Soprano,Alto,Tenor,Bass')
 ap.add_argument('--clefs', default='G,G,G8,F')
 ap.add_argument('--key', type=int, default=0, help='key signature as fifths (2 = D major, -3 = E flat major)')
@@ -35,6 +36,7 @@ ap.add_argument('--metronome', default='', help='printed metronome mark, e.g. "d
 ap.add_argument('--tempo-text', default='', help='printed tempo words, e.g. "Langsam" (bold, above the first bar)')
 ap.add_argument('--cut-time', action='store_true', help='write the time signature with symbol="cut" (2/2)')
 ap.add_argument('--breaks', default='', help='measure numbers that start a system, e.g. "5,9" (<print new-system>); "p12" starts a page')
+ap.add_argument('--repeats', default='auto', choices=('auto', 'off'), help='auto: write the repeat barlines read from the page')
 ap.add_argument('--final-barline', action='store_true', help='light-heavy barline after the last measure')
 ap.add_argument('--abbrevs', default='', help='part abbreviations in part order, e.g. "S/A,T/B"')
 ap.add_argument('--rights', default='', help='"auto": the copyright line printed on the page, verbatim (nothing if none is printed); or the text')
@@ -53,7 +55,12 @@ def meter_at(num):
     return cur
 def bar_at(num): return 16 * meter_at(num)[0] // meter_at(num)[1]
 
-sts = v.parse(a.pdf, NP, tuple(CLEFS), a.split_voices)
+if a.layout:
+    # the staves' own clefs are read from the page, except a G8 given in --clefs (the small 8 is not read)
+    sts = v.parse(a.pdf, 0, None, a.split_voices)
+    sts = post.apply_layout(sts, {tuple(map(int, k_.split(':'))): [p_ - 1 for p_ in v_] for k_, v_ in json.load(open(a.layout)).items()}, NP)
+else:
+    sts = v.parse(a.pdf, NP, tuple(CLEFS), a.split_voices)
 
 def _merge_voices(vs, i):
     a_, b_ = vs[i - 1], vs.pop(i)
@@ -171,8 +178,9 @@ for k in range(NP):
         s = src[k][g_]; sp = s['staff']['sp']; top = s['staff']['top']; bot = s['staff']['bottom']
         same = src[k][g2] is s
         for x0, x1, y0, y1 in curve_boxes(s):
-            if not (top - 4 * sp < y0 and y1 < bot + 4 * sp): continue
-            if e['x'] - 3 < x0 < e['x'] + sp * 2.2:
+            ey = e.get('y', bot)      # a note on ledger lines has its tie further from the staff
+            if not (min(top, ey) - 4 * sp < y0 and y1 < max(bot, ey) + 4 * sp): continue
+            if e['x'] - 3 < x0 < e['x'] + sp * (2.2 + int(e.get('dot', 0))):      # a tie starts after the dots
                 if same and f['x'] - 6 < x1 < f['x'] + sp * 2.2: e['tie'] = True
                 if not same and x1 > s['staff']['x1'] - 40: e['tie'] = True
 tie_end = {id(flat[k][i + 1][1]) for k in range(NP) for i in range(len(flat[k]) - 1) if flat[k][i][1]['tie']}
@@ -253,14 +261,14 @@ for spec in a.copy_lyrics:
                     for ej, ea in enumerate(vo):
                         if not ea['rest'] and abs(ea['x'] - e['x']) < 3 and (fr, g_, vj, ej) in lyr: lyr[(to, g_, vi, ei)] = lyr[(fr, g_, vj, ej)]
 
-TYPES = {1: ('16th', 0), 2: ('eighth', 0), 3: ('eighth', 1), 4: ('quarter', 0), 6: ('quarter', 1), 8: ('half', 0), 12: ('half', 1), 16: ('whole', 0), 24: ('whole', 1)}
+TYPES = {1: ('16th', 0), 2: ('eighth', 0), 3: ('eighth', 1), 4: ('quarter', 0), 6: ('quarter', 1), 8: ('half', 0), 12: ('half', 1), 16: ('whole', 0), 24: ('whole', 1), 7: ('quarter', 2), 14: ('half', 2), 28: ('whole', 2)}
 def part_xml(k):
     o = [f'<part id="P{k + 1}">']
     for g_ in range(NB):
         num = g_ + first
         o.append(f'<measure number="{num}"' + (' implicit="yes"' if pickup and g_ == 0 else '') + '>')
         if g_ == 0:
-            clef = {'G': '<sign>G</sign><line>2</line>', 'G8': '<sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change>', 'F': '<sign>F</sign><line>4</line>'}[CLEFS[k]]
+            clef = {'C3': '<sign>C</sign><line>3</line>', 'C4': '<sign>C</sign><line>4</line>', 'G': '<sign>G</sign><line>2</line>', 'G8': '<sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change>', 'F': '<sign>F</sign><line>4</line>'}[CLEFS[k]]
             o.append(f'<attributes><divisions>4</divisions><key><fifths>{a.key}</fifths></key><time' + (' symbol="cut"' if a.cut_time else '') + f'><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time><clef>{clef}</clef></attributes>')
             if k == 0 and (a.metronome or a.tempo_text): o.append(post.metronome_xml(a.metronome, a.tempo_text))
             if k == 0 and a.tempo and not a.metronome: o.append(f'<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>{a.tempo}</per-minute></metronome></direction-type><sound tempo="{a.tempo}"/></direction>')
@@ -279,7 +287,7 @@ def part_xml(k):
                     s += f'<duration>{e["dur"]}</duration>'
                     if tstop and not e['rest']: s += '<tie type="stop"/>'
                     if tstart and not e['rest']: s += '<tie type="start"/>'
-                    s += f'<voice>{vi + 1}</voice><type>{ty}</type>' + ('<dot/>' if dot else '')
+                    s += f'<voice>{vi + 1}</voice><type>{ty}</type>' + '<dot/>' * dot
                     nt = ('<tied type="stop"/>' if tstop and not e['rest'] else '') + ('<tied type="start"/>' if tstart and not e['rest'] else '')
                     if e.get('fermata') and pi_ == 0: nt += f'<fermata type="{e["fermata"]}"/>'
                     if nt: s += f'<notations>{nt}</notations>'
@@ -298,6 +306,12 @@ head = ('<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.0">' +
         + ''.join(f'<score-part id="P{i + 1}"><part-name>{html.escape(n_)}</part-name></score-part>' for i, n_ in enumerate(PARTS)) + '</part-list>')
 xml = head + '\n'.join(part_xml(k) for k in range(NP)) + '</score-partwise>'
 if a.abbrevs: xml = post.abbreviations(xml, a.abbrevs.split(','))
+if a.repeats == 'auto':
+    found_ = post.repeat_barlines([((s_['page'], s_['sys'], bi), num_, s_['marks'], len(s_['bars']), s_.get('repeat_start', False))
+                                   for s_ in sts for bi in range(len(s_['bars'])) for num_ in [order[(s_['page'], s_['sys'], bi)]]])
+    for num_, style_ in found_:
+        xml = post.apply_patch(xml, [{'type': 'barline', 'measure': num_, 'style': style_}])
+    if found_: print('repeat barlines', ', '.join(f'{s_} {n_}' for n_, s_ in found_))
 if a.breaks:
     bk = [x_.strip() for x_ in a.breaks.split(',') if x_.strip()]
     xml = post.breaks(xml, [int(x_) for x_ in bk if not x_.startswith('p')], [int(x_[1:]) for x_ in bk if x_.startswith('p')])

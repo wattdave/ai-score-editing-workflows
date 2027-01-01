@@ -51,6 +51,34 @@ def system_of(pg, st):
         out.append((sysi,part))
     return out
 
+def owns_head(x, y, staff, others, draws):
+    """Whether the notehead at (x, y) belongs to staff. A head away from its staff is tied to it by ledger lines,
+    so a low note under one staff is not given to the staff below just because that one is nearer. Without a
+    ledger chain to any staff, the nearest staff within 4.2 spaces wins."""
+    def dist(s): return max(s['top'] - y, y - s['bottom'], 0)
+    sp = staff['sp']
+    ys = [it[1].y for dr in draws for it in dr['items'] if it[0] == 'l' and abs(it[1].y - it[2].y) < 0.01
+          and sp < abs(it[1].x - it[2].x) < 3.5 * sp and min(it[1].x, it[2].x) - 0.5 <= x + 0.6 * sp <= max(it[1].x, it[2].x) + 0.5]
+    def chained(s):
+        d = dist(s); n = int(d / s['sp'] + 0.1)
+        if not 1 <= n <= 6: return False
+        edge, sign = (s['bottom'], 1) if y > s['bottom'] else (s['top'], -1)
+        return all(any(abs(ly - (edge + sign * k * s['sp'])) < 0.3 * s['sp'] for ly in ys) for k in range(1, n + 1))
+    mine = dist(staff)
+    if mine <= 0.7 * sp: return True
+    if chained(staff): return True
+    if any(dist(o) <= 0.7 * o['sp'] or chained(o) for o in others if o is not staff): return False
+    return mine <= 4.2 * sp and all(mine <= dist(o) for o in others)
+
+def count_dots(x, y, dots, sp, reach, height):
+    """Augmentation dots right of a head or rest: 0, 1 or 2 (a double dot sits one dot width further right)."""
+    xs = sorted(dx for dx, dy in dots if 0 < dx - x < sp * (reach + 1.2) and abs(dy - y) < sp * height)
+    if not xs or xs[0] - x >= sp * reach: return 0
+    return 2 if any(sp * 0.3 < dx - xs[0] < sp * 1.2 for dx in xs) else 1
+
+def dotted(dur, n):
+    return dur * 7 // 4 if n == 2 and dur >= 4 else dur * 3 // 2 if n else dur
+
 def parse(pdf, nstaves_per_system=4, clefs=('G','G','G8','F'), split_voices='auto'):
     """nstaves_per_system=0 (CLI --staves auto) finds the systems from the joining line, so systems may differ in size;
     clefs=None finds each staff's clef from its & (treble) or ? (bass) glyph. Otherwise as documented above.
@@ -91,8 +119,11 @@ def parse(pdf, nstaves_per_system=4, clefs=('G','G','G8','F'), split_voices='aut
             else: sysi,part=sysmap[si]
             if clefs: clef=clefs[part]
             else:
-                cg=[c for x,y,c,f in glyphs if c in '&?' and abs(x-s['x0'])<30 and s['top']-s['sp']<=y<=s['bottom']+s['sp']]
-                clef='F' if '?' in cg else 'G'
+                cg=[(c,y) for x,y,c,f in glyphs if c in '&?B' and abs(x-s['x0'])<30 and s['top']-s['sp']<=y<=s['bottom']+s['sp']]
+                cc=[y for c,y in cg if c=='B']      # C clef: its origin is on the line that is middle C
+                if any(c=='?' for c,y in cg): clef='F'
+                elif cc: clef='C%d'%(1+round((s['bottom']-cc[0])/s['sp']))
+                else: clef='G'
             top,bot,sp=s['top'],s['bottom'],s['sp']
             hs=sp/2
             # stem/barline width threshold. Helsinki stems are 0.60 wide and barlines 0.75. Opus line widths scale with the
@@ -100,7 +131,7 @@ def parse(pdf, nstaves_per_system=4, clefs=('G','G','G8','F'), split_voices='aut
             BARW=0.37 if petrucci else stem_barline_cut(sp,helsinki)
             def pitch(y):
                 n=round((bot-y)/hs)
-                base=(4*7+2) if clef in('G','G8') else (2*7+4)
+                base=(4*7+2) if clef in('G','G8') else (4*7-2*(int(clef[1])-1)) if clef[0]=='C' else (2*7+4)
                 return base+n    # diatonic index: C0=0
             # barlines: full-height thin verticals through this staff
             if petrucci:
@@ -112,7 +143,7 @@ def parse(pdf, nstaves_per_system=4, clefs=('G','G','G8','F'), split_voices='aut
                 is_bar=lambda y0,y1: y0<=top+0.6 and y1>=bot-0.6 and any(abs(y0-o['top'])<0.6 for o in st) and any(abs(y1-o['bottom'])<0.6 for o in st)
                 bl=sorted({(round(x,1),round(w,2)) for x,y0,y1,w in vlines if w>0.3 and is_bar(y0,y1) and not on_head(x,y0,y1) and s['x0']-1<=x<=s['x1']+1})
             else:
-                bl=sorted({(round(x,1),round(w,2)) for x,y0,y1,w in vlines if w>BARW and y0<=top+1.5 and y1>=bot-1.5 and y1-y0<sp*4+3 and s['x0']-1<=x<=s['x1']+1})
+                bl=sorted({(round(x,1),round(w,2)) for x,y0,y1,w in vlines if w>BARW and y0<=top+1.5 and y1>=bot-1.5 and (y1-y0<sp*4+3 or any(abs(y0-o['top'])<1 for o in st) and any(abs(y1-o['bottom'])<1 for o in st)) and s['x0']-1<=x<=s['x1']+1})
             bl=[(x,w) for x,w in bl if x>s['x0']+30]       # drop the system-start line
             # a repeat sign or final barline prints a thick and a thin line (and dots) close together: one bar edge, kind noted
             bars=[]; marks={}
@@ -145,9 +176,10 @@ def parse(pdf, nstaves_per_system=4, clefs=('G','G','G8','F'), split_voices='aut
                 # within 4.2 spaces of this staff and nearer to it than to any other staff on the page
                 d = band_dist(top, bot, y)
                 return d <= 4.2*sp and all(d <= band_dist(o['top'], o['bottom'], y) for o in st)
-            heads=[(x,y,c) for x,y,c,f in glyphs if c in H_GLYPH and mine(y) and x>s['x0']+15]
+            heads=[(x,y,c) for x,y,c,f in glyphs if c in H_GLYPH and x>s['x0']+15 and owns_head(x,y,s,st,draws)]
             rests=[(x,y,c) for x,y,c,f in glyphs if c in REST and mine(y) and x>s['x0']+15]
-            dots=[(x,y) for x,y,c,f in glyphs if c==DOTC and mine(y) and (x,y) not in rdots]
+            dots=[(x,y) for x,y,c,f in glyphs if c==DOTC and (x,y) not in rdots
+                  and (mine(y) or any(0<x-hx<sp*3.8 and abs(y-hy)<sp*0.9 for hx,hy,hc in heads))]
             if DOTC=='.': dots=[(x,y) for x,y in dots if any(sp*0.9<x-hx<sp*2.6 and abs(y-hy)<sp*0.6 for hx,hy,hc in heads+rests)]
             # fermatas: 'U' above (upright) and 'u' below (inverted), nearest this staff
             fermatas=[(x,'upright' if c=='U' else 'inverted') for x,y,c,f in glyphs if c in 'Uu' and band_dist(top,bot,y)<=6*sp
@@ -174,12 +206,12 @@ def parse(pdf, nstaves_per_system=4, clefs=('G','G','G8','F'), split_voices='aut
                     lv=beam+flag
                     if lv==1: dur=2
                     elif lv>=2: dur=1
-                dot=any(0<dx-x<sp*2.6 and abs(dy-y)<sp*0.9 for dx,dy in dots)
-                ev.append(dict(x=x,p=[p],dur=dur*3//2 if dot else dur,y=y,beam=beam,flag=flag,stem=bool(st_),dot=dot,rest=False,sx=st_[0][0] if st_ else None))
+                dot=count_dots(x,y,dots,sp,2.6,0.9)
+                ev.append(dict(x=x,p=[p],dur=dotted(dur,dot),y=y,beam=beam,flag=flag,stem=bool(st_),dot=dot,rest=False,sx=st_[0][0] if st_ else None))
                 raw.append(dict(x=x,y=y,c=c,p=p,dot=dot))
             for x,y,c in rests:
-                rdot=any(0<dx-x<sp*2.4 and abs(dy-y)<sp*1.6 for dx,dy in dots)
-                ev.append(dict(x=x,p=[],dur=REST[c]*3//2 if rdot else REST[c],rest=True,y=y,dot=rdot))
+                rdot=count_dots(x,y,dots,sp,2.4,1.6)
+                ev.append(dict(x=x,p=[],dur=dotted(REST[c],rdot),rest=True,y=y,dot=rdot))
             ev.sort(key=lambda e:e['x'])
             # merge chords: same x
             merged=[]
@@ -188,11 +220,12 @@ def parse(pdf, nstaves_per_system=4, clefs=('G','G','G8','F'), split_voices='aut
                 if merged and not e['rest'] and not merged[-1]['rest'] and (abs(e['x']-merged[-1]['x'])<1.0 or
                         (e.get('sx') is not None and merged[-1].get('sx') is not None and abs(e['sx']-merged[-1]['sx'])<0.3 and abs(e['x']-merged[-1]['x'])<sp*1.5)):
                     merged[-1]['p']=sorted(set(merged[-1]['p']+e['p']))
-                    merged[-1]['dur']=max(merged[-1]['dur'],e['dur']); merged[-1]['dot']=merged[-1]['dot'] or e['dot']   # the dot sits beside only one head of a chord with a displaced second
+                    merged[-1]['dur']=max(merged[-1]['dur'],e['dur']); merged[-1]['dot']=max(merged[-1]['dot'],e['dot'])   # the dot sits beside only one head of a chord with a displaced second
                 else: merged.append(e)
             # accidentals printed in the bar: '#', 'b', 'n' glyph left of a notehead at about the same height; they hold
             # for the same pitch for the rest of the bar. e['alt'] = {pitch index: -1|0|1} for pitches that carry one.
-            accs=[(x,y,{'#':1,'b':-1,'n':0}[c]) for x,y,c,f in glyphs if c in '#bn' and mine(y) and x>s['x0']+15]
+            accs=[(x,y,{'#':1,'b':-1,'n':0}[c]) for x,y,c,f in glyphs if c in '#bn' and x>s['x0']+15
+                  and (mine(y) or any(0<hx-x<sp*2.5 and abs(y-hy)<sp*0.6 for hx,hy,hc in heads))]
             for e in merged:
                 e['alt']={}
                 if e['rest']: continue
@@ -251,8 +284,8 @@ def split_bar_voices(heads, rests, merged, stems, beams, flags, dots, staff):
         flag=sum(1 for fx,fy,fc in flags if abs(fx-sx)<3 and abs(fy-tip)<6)
         c=heads[hs_[0]]['c']; base=8 if c=='˙' else 4
         if c=='œ': base=2 if beam+flag==1 else 1 if beam+flag>=2 else 4
-        dot=any(heads[i]['dot'] for i in hs_)
-        sev.append(dict(x=min(heads[i]['x'] for i in hs_),p=sorted({heads[i]['p'] for i in hs_}),dur=base*3//2 if dot else base,
+        dot=max(heads[i]['dot'] for i in hs_)
+        sev.append(dict(x=min(heads[i]['x'] for i in hs_),p=sorted({heads[i]['p'] for i in hs_}),dur=dotted(base,dot),
                         rest=False,dot=dot,up=up,hidx=hs_,beam=beam,flag=flag,stem=True))
     ups=[e for e in sev if e['up']]; downs=[e for e in sev if not e['up']]
     together=any(abs(a['x']-b['x'])<sp*1.5 for a in ups for b in downs)
@@ -268,7 +301,7 @@ def split_bar_voices(heads, rests, merged, stems, beams, flags, dots, staff):
     for i,h in enumerate(heads):
         if i in stemmed: continue
         base=16 if h['c']=='w' else 8 if h['c']=='˙' else 4
-        e=dict(x=h['x'],p=[h['p']],dur=base*3//2 if h['dot'] else base,rest=False,dot=h['dot'],stem=False)
+        e=dict(x=h['x'],p=[h['p']],dur=dotted(base,h['dot']),rest=False,dot=h['dot'],stem=False)
         other=[o for o in sev if abs(o['x']-h['x'])<sp*(2 if h['c']=='w' else 1.5)]
         if other and h['c']=='w' and len({o['up'] for o in other})==1: (v2 if other[0]['up'] else v1).append(e)   # opposite the stems
         elif other and h['p']>max(max(o['p']) for o in other): v1.append(e)
